@@ -1,0 +1,278 @@
+# ============================================================
+#  /hub /main /sigen - サーバー間の移動（詠唱つき）
+#
+#  必要環境: Skript 2.16.0 以上 / XServer 1.0.0 以上
+#
+#  仕様
+#   - コマンドを実行すると {@warmup} 秒のカウントダウンが始まる
+#   - その間に {@tolerance} ブロック以上動くとキャンセルされる
+#   - カウントダウン中に戦闘状態（combattag.sk）に入ってもキャンセルされる
+#   - 完了するとコンソールから `xserver <プレイヤー> <行き先>` を実行して移動させる
+#     （プレイヤー本人に転送権限が無くても動くようにするため）
+#   - `/sigen rtp` は資源サーバーへ移動したあと、到着先でランダム配置まで行う。
+#     引数なしの `/sigen` は今まで通り移動するだけ。資源サーバーに居るときの
+#     `/sigen rtp` は移動せずその場でランダム地点へ飛ぶ（詠唱は同じように通る）
+#
+#  ★ 2026-08-03 Velocity 分割に伴う変更
+#     行き先は Multiverse の「ワールド」ではなく Velocity の「サーバー」になった。
+#     `mvtp` は同一サーバー内のワールド移動しかできないので `xserver` に差し替えている。
+#     Multiverse-Core は撤去済み。mvtp に戻してはいけない。
+#
+#  ★ 詠唱スロット {-warp::warmup::%uuid%} は 3 コマンドで共有している。
+#     コマンドごとに分けてはいけない。分けると /hub の詠唱中に /main を打ててしまい、
+#     テレポートが二重に走る。
+#
+#  ★ Skript の `wait` はスクリプトのアンロードでは止まらない（スケジューラ任せ）。
+#     そのため詠唱ごとに開始時刻を鍵にして、古いトリガーが後から
+#     テレポートを実行してしまうのを防いでいる。ここを外さないこと。
+#
+#  ★ 【実測】大文字では呼べない。`/Sigen` は解決されず、`/sigen` だけが通る。
+#     Paper 1.21 のコマンド解決は Brigadier 経由で大文字小文字を区別するため。
+#     `aliases: /Sigen` を足しても登録時に小文字化されるので効かない（実測で確認）。
+#     プレイヤーには `/sigen` と案内すること。
+#     行き先に渡す名前は velocity.toml の [servers] のキー（すべて小文字）と
+#     厳密に一致させること。Velocity は知らない名前を黙って無視する。
+#
+#  ★ このスクリプトは hub / main / sigen の 3 台に同一のものを置く。
+#     「今どのサーバーに居るか」は warp() の中でワールド名から導いており、
+#     サーバーごとに書き分けていない。書き分けると必ずズレるため。
+# ============================================================
+
+options:
+    # 詠唱時間（秒）
+    warmup: 5
+    # 移動判定の間隔（tick）
+    step: 5
+    # これ以上動いたらキャンセル（ブロック単位）
+    tolerance: 0.5
+    pre: <dark_gray>[<aqua>移動<dark_gray>]<reset>
+
+
+on load:
+    clear {-warp::warmup::*}
+
+
+command /hub:
+    description: hub サーバーへ移動する
+    executable by: players
+    trigger:
+        warp(player, "hub", "hub", false, "")
+
+
+command /main:
+    description: メインサーバーへ移動する
+    executable by: players
+    trigger:
+        warp(player, "main", "メインサーバー", false, "")
+
+
+command /sigen [<text>]:
+    description: 資源サーバーへ移動する
+    usage: /sigen  または  /sigen rtp （ランダム地点へ）
+    executable by: players
+    trigger:
+        # 引数は rtp だけ。大文字で打たれても通す
+        set {_rtp} to false
+        if arg-1 is set:
+            if lowercase arg-1 is "rtp":
+                set {_rtp} to true
+            else:
+                send "{@pre} <red>使い方: <white>/sigen<red> または <white>/sigen rtp" to player
+                stop
+        warp(player, "sigen", "資源サーバー", {_rtp}, "")
+
+
+# ------------------------------------------------------------
+#  旧資源ワールド（作り直す前のもの）への一時的な行き先。
+#
+#  ★ これは期限つきの導線。旧ワールドを消したら、このコマンドと
+#    oldworld プラグインの両方を撤去すること。残しても行き先が無いだけだが、
+#    「行けるはずのコマンドが失敗する」状態を放置しない。
+#
+#  行き先はサーバーではなく同一サーバー内のワールドなので、
+#  第 5 引数にワールド名を渡す。詠唱・戦闘中の禁止・移動キャンセルは
+#  /hub /main /sigen とまったく同じものが効く（経路が同じ関数のため）。
+# ------------------------------------------------------------
+command /sigenold:
+    description: 作り直す前の資源ワールドへ移動する（期限つき）
+    usage: /sigenold
+    executable by: players
+    trigger:
+        # このスクリプトは 3 台に同一のものを置くが、旧ワールドが載っているのは
+        # 資源サーバーだけ。他の台では詠唱を始めずにその場で断る。
+        # 黙って 5 秒待たせたあと何も起きない、という出方をさせないため。
+        if world("Sigen_old") is not set:
+            send "{@pre} <red>旧資源ワールドはここにはありません。<white>/sigen<red> で資源サーバーへ移動してから実行してください。" to player
+            stop
+        warp(player, "sigen", "旧資源ワールド", false, "Sigen_old")
+
+
+# ------------------------------------------------------------
+#  詠唱の本体
+#    dest  : Velocity のサーバー名（velocity.toml の [servers] のキー）
+#    label : プレイヤーへの表示名
+#    rtp   : true なら行き先でランダム配置まで行う
+# ------------------------------------------------------------
+#    world : 空文字ならサーバー間転送（従来どおり）。
+#            ワールド名が入っていれば、同一サーバー内のそのワールドへ移す。
+#            資源ワールドを作り直したあと、旧ワールドを数日だけ開放するために足した。
+#            詠唱・戦闘中の禁止・移動キャンセルを別実装で書き直したくないので、
+#            経路をこの関数 1 本に保ったまま、最後の実行だけ差し替えている。
+# ------------------------------------------------------------
+#    rtp と world は既定値を持たせていない。呼び出しすべてで明示的に渡すこと。
+#    既定値つきの引数はこのサーバーの Skript で使った実績が無く、
+#    パースに失敗すると /hub /main /sigen が 3 つとも死ぬため。
+function warp(p: player, dest: text, label: text, rtp: boolean, world: text):
+    set {_u} to uuid of {_p}
+
+    # 詠唱中とキャンセル時に見せる行き先の名前。rtp のときだけ言い換える
+    set {_what} to {_label}
+    if {_rtp} is true:
+        set {_what} to "%{_label}% のランダム地点"
+
+    # 今どのサーバーに居るかをワールド名から導く。
+    # 各バックエンドのワールド名がそのままサーバー名に対応している
+    # （hub / Main / Sigen）ので、3 台に同一のスクリプトを置ける。
+    # サーバーごとに書き分けると必ずズレるため、ここは書き分けない。
+    # ネザーとエンドは接尾辞を落として同じ扱いにする。
+    # 各台に残っている未使用の `world` などはどれにも一致しないので、
+    # その場合は同一サーバー判定が働かないだけで害はない。
+    set {_here} to "%world of {_p}%"
+    replace all "_nether" and "_the_end" in {_here} with ""
+    set {_here} to lowercase {_here}
+
+    # 既に行き先のサーバーに居るなら詠唱を始めない。
+    # 5 秒待たせたあげく「既に居る」と言うのを避けるため、ここで先に見る。
+    # ただし rtp のときは止めない。同じサーバー内でも詠唱・戦闘判定・移動キャンセルを
+    # 他の移動とまったく同じに効かせたいので、経路を 1 本にしている。
+    # 同鯖かどうかの判断と実際の飛ばし方は、末尾で渡す `--rtp` を見て XServer 側が行う。
+    #
+    # world 指定のときもここは通さない。行き先は同じサーバーの別ワールドであって、
+    # 「すでに居る」わけではないため。代わりに今そのワールドに居るかだけを見る。
+    if {_world} is "":
+        if {_here} is {_dest}:
+            if {_rtp} is false:
+                send "{@pre} <yellow>すでに %{_label}% に居ます。" to {_p}
+                stop
+    else:
+        if "%world of {_p}%" is {_world}:
+            send "{@pre} <yellow>すでに %{_label}% に居ます。" to {_p}
+            stop
+
+    # 戦闘中は combattag.sk 側の on command で既に弾かれているが、
+    # コンソール経由などで到達した場合の保険として二重に見る
+    if {-combat::until::%{_u}%} is set:
+        send "{@pre} <red>戦闘中は移動できません。" to {_p}
+        stop
+
+    # 死亡直後は詠唱を始めない。死んだまま5秒待たせても意味がなく、
+    # 詠唱が完走すると死体に対して xserver が実行されてしまう
+    if health of {_p} <= 0:
+        send "{@pre} <red>死亡中は移動できません。" to {_p}
+        stop
+
+    if {-warp::warmup::%{_u}%} is set:
+        send "{@pre} <yellow>すでに移動待機中です。" to {_p}
+        stop
+
+    # この詠唱の識別子。開始時刻をそのまま鍵に使う
+    set {_id} to now
+    set {-warp::warmup::%{_u}%} to {_id}
+    set {_from} to location of {_p}
+    set {_left} to {@warmup} * 20
+    send "{@pre} <aqua>{@warmup} 秒後に %{_what}% へ移動します。<gray>それまで動かないでください。" to {_p}
+    play sound "block.note_block.harp" with volume 1 with pitch 1 to {_p}
+
+    while {_left} > 0:
+        wait {@step} ticks
+
+        # 自分より新しい詠唱に置き換わっていたら、この回は黙って降りる
+        #（切断→再ログインでの二重起動、リロードで生き残った旧トリガー対策）
+        if {-warp::warmup::%{_u}%} is not {_id}:
+            stop
+
+        # `is online` は UUID 判定なので再ログインで true に戻る。
+        # この接続が続いているかを見たいので `is connected` を使う
+        if {_p} is not connected:
+            delete {-warp::warmup::%{_u}%}
+            stop
+
+        # 詠唱中に死ぬとログアウトもワールド移動も距離移動も起きないため、
+        # 上のどのチェックにも引っかからず詠唱が完走してしまう。ここで別に見る
+        if health of {_p} <= 0:
+            delete {-warp::warmup::%{_u}%}
+            send "{@pre} <red>死亡したため移動をキャンセルしました。" to {_p}
+            stop
+
+        if {-combat::until::%{_u}%} is set:
+            delete {-warp::warmup::%{_u}%}
+            send "{@pre} <red>戦闘に入ったため移動をキャンセルしました。" to {_p}
+            stop
+
+        # ワールド判定は距離判定より必ず前に置く（異世界間の distance は取れない）
+        if world of {_p} is not world of {_from}:
+            delete {-warp::warmup::%{_u}%}
+            send "{@pre} <red>ワールドが変わったため移動をキャンセルしました。" to {_p}
+            stop
+
+        if distance between location of {_p} and {_from} is greater than {@tolerance}:
+            delete {-warp::warmup::%{_u}%}
+            send "{@pre} <red>移動したため %{_what}% への移動をキャンセルしました。" to {_p}
+            play sound "block.note_block.bass" with volume 0.7 with pitch 0.6 to {_p}
+            stop
+
+        remove {@step} from {_left}
+        if {_left} > 0:
+            send action bar "<aqua>%{_what}% へ移動中... <white>%ceil({_left} / 20)%<aqua> 秒" to {_p}
+
+    if {-warp::warmup::%{_u}%} is not {_id}:
+        stop
+    delete {-warp::warmup::%{_u}%}
+
+    # サーバー停止中は wait が無視されて残りが即実行されるため、
+    # 実際に時間が経っていることを時計でも確かめる。
+    # しきい値を {@warmup} 秒ちょうどにしてはいけない。tick 境界の丸めで
+    # 実測が 4.99 秒になり、正常な詠唱まで弾いてしまう（実測で確認済み）。
+    # ここで潰したいのは「wait が丸ごと飛ばされた（経過 ≒ 0 秒）」ケースだけ。
+    if difference between {_id} and now is less than 1 second:
+        stop
+
+    # 待機の最後の 1 回分の隙間で戦闘に入っていないか、直前にもう一度見る
+    if {-combat::until::%{_u}%} is set:
+        send "{@pre} <red>戦闘に入ったため移動をキャンセルしました。" to {_p}
+        stop
+
+    if {_p} is not connected:
+        stop
+
+    # while を抜けた直後の隙間で死んでいないか、実行の直前にもう一度見る。
+    # ここを抜けると即 xserver が実行されるので、最後の砦として置く
+    if health of {_p} <= 0:
+        send "{@pre} <red>死亡したため移動をキャンセルしました。" to {_p}
+        stop
+
+    # rtp のときだけ末尾に付ける。行き先が自分と同じサーバーかどうかも
+    # このフラグを見て XServer 側が判断する
+    set {_flag} to ""
+    if {_rtp} is true:
+        set {_flag} to " --rtp"
+
+    # 転送は必ずコンソールから行う。UUID で指定すれば、Bedrock（Geyser）の名前に
+    # 空白が入っていても引数が割れない。
+    #
+    # 以前は空白入りの名前のときだけ「本人に /xserver を打たせる」形にしていたが、
+    # 権限を広く開ける必要があったためやめた。
+    #
+    # ★ --uuid は XServer 1.7.0 以降でしか受け付けない。jar を戻すならこの行も戻すこと。
+    #
+    # world が入っているときは同一サーバー内のワールド移動なので xserver は使わない。
+    # oldworld 側が旧ワールドでのログアウト位置まで復元する。
+    # こちらもコンソールから UUID で渡す。理由は上と同じ（空白入りの名前で割れないため）。
+    if {_world} is not "":
+        make console execute command "oldworld tp %uuid of {_p}%"
+        stop
+    make console execute command "xserver --uuid %uuid of {_p}% %{_dest}%%{_flag}%"
+
+
+on quit:
+    delete {-warp::warmup::%uuid of player%}

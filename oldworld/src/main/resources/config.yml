@@ -1,0 +1,43 @@
+# oldworld — 作り直した資源ワールドの「前の世界」を数日だけ同居させる
+#
+# なぜ要るか:
+#   資源ワールドを作り直すと、旧世界に置いてある資材・拠点・店が取り残される。
+#   サーバーを増やさずに済ませるため、同じサーバーの中に旧ワールドを追加で読み込み、
+#   コマンドで行き来できるようにする。
+#
+# 期限が来たらこのプラグインごと外し、ワールドフォルダを消す。**常駐させない。**
+
+# 追加で読み込むワールド。
+# folder はサーバー直下のフォルダ名。environment は NORMAL / NETHER / THE_END。
+#
+# ★ ネザーは Bukkit の慣習で <名前>_nether というフォルダの中に DIM-1 が入る。
+#   リネームするときはフォルダごと動かすこと（中の DIM-1 は触らない）。
+worlds:
+  - folder: 'Sigen_old'
+    environment: NORMAL
+    primary: true          # /oldworld で飛ぶ先。1つだけ true にする
+  - folder: 'Sigen_old_nether'
+    environment: NETHER
+    primary: false
+
+# 戻り先のワールド（今の資源ワールド）。
+return-world: 'Sigen'
+
+# ログアウト位置の復元
+positions:
+  # 旧ワールドの playerdata から抽出した位置。ここに載っている人は
+  # 拠点まで歩かずに済む。載っていない人はワールドのスポーンへ飛ぶ。
+  enabled: true
+  file: 'positions.yml'
+
+  # 復元先が窒息しそうなら、空きが見つかるまで上へ逃がす。
+  # 見つからなければスポーンへ落とす。
+  safety-check: true
+  max-lift: 8
+
+messages:
+  moved: '&a旧資源ワールドへ移動しました。&7回収が終わったら /oldworld back で戻れます。'
+  moved-spawn: '&e前回の位置が分からなかったのでスポーンへ移動しました。'
+  returned: '&a資源ワールドへ戻りました。'
+  no-world: '&c旧資源ワールドは読み込まれていません。'
+  deadline: '&e旧資源ワールドは期限が来たら削除されます。持ち物の回収はお早めに。'

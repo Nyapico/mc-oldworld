@@ -1,0 +1,20 @@
+name: oldworld
+version: 1.1.0
+main: oldworld.OldWorldMain
+api-version: '1.21'
+prefix: oldworld
+# 資源ワールドを作り直したあと、旧世界を数日だけ同居させて回収させるための一時プラグイン。
+# 期限が来たらワールドごと外す。常駐させない。
+commands:
+  oldworld:
+    description: 旧資源ワールドの管理（プレイヤー向けの導線は warp.sk の /sigenold）
+    usage: /oldworld tp <UUID|プレイヤー名>
+    # ★ 一般プレイヤーに開けてはいけない。
+    #   開けると warp.sk の詠唱・戦闘中の禁止・移動キャンセルを飛ばして
+    #   旧ワールドへ逃げられる。XServer 1.7.0 で塞いだのと同じ穴になる。
+    #   プレイヤーが使う入口は /sigenold（warp.sk）だけにすること。
+    permission: oldworld.admin
+permissions:
+  oldworld.admin:
+    description: 旧資源ワールドへの直接移動（コンソールと OP のみ）
+    default: op
